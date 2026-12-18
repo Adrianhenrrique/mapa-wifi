@@ -2,6 +2,7 @@ package br.com.adrian.mapawifi
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -33,6 +34,7 @@ class WifiBridge(private val act: MainActivity) {
     @JavascriptInterface
     fun status(): String = JSONObject()
         .put("location", act.hasLocationPermission())
+        .put("coarseOnly", act.hasCoarseOnly())
         .put("locationEnabled", act.sensors.isLocationEnabled())
         .put("wifiEnabled", act.sensors.isWifiEnabled())
         .put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
@@ -49,6 +51,17 @@ class WifiBridge(private val act: MainActivity) {
     fun openLocationSettings() {
         act.runOnUiThread {
             try { act.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) } catch (_: Exception) {}
+        }
+    }
+
+    @JavascriptInterface
+    fun openAppSettings() {
+        act.runOnUiThread {
+            try {
+                act.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + act.packageName))
+                )
+            } catch (_: Exception) {}
         }
     }
 

@@ -10,14 +10,14 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const fmtTime = (t) => new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const fmtDur = (ms) => { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 
-const DEFAULTS = { intervalMs: 1000, pingEnabled: true, pingTarget: '', pingEveryMs: 2000, maxAcc: 25, good: -67, fair: -75, scanEveryS: 30 };
+const DEFAULTS = { gpsOnly: true, smooth: true, intervalMs: 1000, pingEnabled: true, pingTarget: '', pingEveryMs: 2000, maxAcc: 25, good: -67, fair: -75, scanEveryS: 30 };
 
 function newProject() {
   return { version: 1, name: 'Pátio', createdAt: Date.now(), settings: { ...DEFAULTS }, origin: null, routes: [], marks: [], sessions: [], apNames: {} };
 }
 
 let P = newProject();
-const live = { loc: null, wifi: null, ping: null, scan: null, mode: 'idle', route: null, session: null, follow: true, scanTimer: null };
+const live = { kf: {}, rejected: 0, skipped: 0, raw: null, loc: null, wifi: null, ping: null, scan: null, mode: 'idle', route: null, session: null, follow: true, scanTimer: null };
 const view = { tab: 'area', metric: 'avg', cell: 5, points: false, roams: true, aps: true, zones: true, base: 0 };
 
 /* ------------------------------------------------------------------ persistência */
@@ -137,12 +137,26 @@ function fitAll() {
 /* ------------------------------------------------------------------ eventos nativos */
 window.Native = {
   onLocation(l) {
-    // prioriza GPS: ignora fix de rede se houver fix de GPS recente
-    if (live.loc && l.provider === 'network' && live.loc.provider === 'gps' && l.t - live.loc.t < 6000) return;
-    if (l.stale && live.loc) return;
-    live.loc = l;
-    updateChips(); updateMe();
-    if (live.mode === 'route') addRoutePoint(l);
+    const S = P.settings;
+    if (l.sats != null) live.sats = l.sats;
+    // posição por rede (antena/Wi-Fi) erra dezenas de metros: no modo "só GPS" ela é ignorada
+    if (l.provider !== 'gps' && !l.stale) {
+      if (S.gpsOnly) return;
+      if (live.loc && live.loc.provider === 'gps' && l.t - live.loc.t < 6000) return;
+    }
+    if (l.stale) { if (live.loc) return; l = Object.assign({}, l, { acc: Math.max(l.acc, 999) }); }
+    // filtro de saltos: deslocamento impossível entre duas leituras
+    const prev = live.raw;
+    if (prev && !l.stale) {
+      const dt = (l.t - prev.t) / 1000, d = distLL(prev, l);
+      if (dt > 0 && d / dt > 25 && d > l.acc + prev.acc) { live.rejected++; return; }
+    }
+    live.raw = l;
+    const out = Object.assign({}, l);
+    if (S.smooth && !l.stale) { const k = kalman(l); out.lat = k.lat; out.lon = k.lon; }
+    live.loc = out;
+    updateChips(); updateMe(); checkWarnings();
+    if (live.mode === 'route') addRoutePoint(out);
   },
   onWifi(w) {
     live.wifi = w;
@@ -165,13 +179,28 @@ function restartSensors() {
   const s = P.settings;
   try { BR.start(+s.intervalMs || 1000, !!s.pingEnabled, s.pingTarget || '', +s.pingEveryMs || 2000); } catch (e) { console.error(e); }
 }
+function distLL(a, b) {
+  const kx2 = 111320 * Math.cos(a.lat * Math.PI / 180);
+  return Math.hypot((b.lon - a.lon) * kx2, (b.lat - a.lat) * 110540);
+}
+// filtro de Kalman simples: suaviza o "chacoalho" do GPS sem atrasar muito
+function kalman(l) {
+  const K = live.kf, q = Math.max(3, l.speed > 0 ? l.speed : 0);
+  if (!K.v || l.t - K.t > 15000) { Object.assign(K, { lat: l.lat, lon: l.lon, v: l.acc * l.acc, t: l.t }); return K; }
+  const dt = (l.t - K.t) / 1000;
+  if (dt > 0) { K.v += dt * q * q; K.t = l.t; }
+  const g = K.v / (K.v + l.acc * l.acc);
+  K.lat += g * (l.lat - K.lat); K.lon += g * (l.lon - K.lon); K.v = (1 - g) * K.v;
+  return K;
+}
+function gpsOk() { return locFresh() && live.loc.acc <= P.settings.maxAcc; }
 function locFresh() { return live.loc && Date.now() - live.loc.t < 4000; }
 
 /* ------------------------------------------------------------------ etapa 1: rotas */
 function startRoute() {
   if (live.mode !== 'idle') return;
   live.route = { id: uid(), name: 'Rota ' + (P.routes.length + 1), start: Date.now(), pts: [] };
-  live.mode = 'route';
+  live.mode = 'route'; live.skipped = 0;
   liveRouteLine = L.polyline([], { color: '#38bdf8', weight: 4, renderer }).addTo(L_live);
   live.follow = true; $('btnCenter').classList.add('on');
   BR.keepScreenOn(true);
@@ -179,7 +208,7 @@ function startRoute() {
   if (live.loc) addRoutePoint(live.loc);
 }
 function addRoutePoint(l) {
-  if (l.acc > P.settings.maxAcc) return;
+  if (l.acc > P.settings.maxAcc) { live.skipped++; setRecUI(); return; }
   const pts = live.route.pts;
   const last = pts[pts.length - 1];
   ensureOrigin(l.lat, l.lon);
@@ -214,7 +243,7 @@ function startSignal() {
   let dev = 'Android'; try { dev = JSON.parse(BR.status()).device; } catch (e) {}
   live.session = { id: uid(), name: 'Medição ' + (P.sessions.length + 1), start: Date.now(), end: null, device: dev, samples: [], scans: [], events: [] };
   P.sessions.push(live.session);
-  live.mode = 'signal'; live.last = null;
+  live.mode = 'signal'; live.last = null; live.skipped = 0;
   live.follow = true; $('btnCenter').classList.add('on');
   BR.keepScreenOn(true);
   const sc = +P.settings.scanEveryS;
@@ -223,7 +252,8 @@ function startSignal() {
 }
 function recordSample() {
   const w = live.wifi, l = live.loc, ses = live.session;
-  if (!w || !locFresh()) return;
+  if (!w) return;
+  if (!gpsOk()) { live.skipped++; setRecUI(); return; }
   ensureOrigin(l.lat, l.lon);
   const now = Date.now();
   const pingWindow = (+P.settings.pingEveryMs || 2000) * 2 + 1500;
@@ -572,7 +602,10 @@ function pct(a, b) { return b ? Math.round(a / b * 100) + '%' : '—'; }
 function updateChips() {
   const l = live.loc, w = live.wifi, p = live.ping;
   const g = $('chipGps');
-  if (l) { g.textContent = `GPS ±${Math.round(l.acc)} m`; g.className = 'chip ' + (l.acc <= P.settings.maxAcc ? (l.acc <= 10 ? 'good' : 'fair') : 'bad'); }
+  const sats = w && w.sats != null ? w.sats : live.sats;
+  const satTxt = sats != null ? ` · ${sats} sat` : '';
+  if (l && locFresh()) { g.textContent = `GPS ±${Math.round(l.acc)} m${satTxt}`; g.className = 'chip ' + (l.acc <= P.settings.maxAcc ? (l.acc <= 10 ? 'good' : 'fair') : 'bad'); }
+  else if (w) { g.textContent = `sem GPS${satTxt}`; g.className = 'chip bad'; }
   const c = $('chipWifi');
   if (w) {
     const q = quality(w.rssi, w.connected);
@@ -605,8 +638,9 @@ function setRecUI() {
   r.disabled = live.mode === 'signal'; s.disabled = live.mode === 'route';
   if (live.mode === 'idle') { bar.hidden = true; return; }
   bar.hidden = false;
-  if (live.mode === 'route') $('recText').textContent = `Gravando rota · ${live.route.pts.length} pts · ${routeLen(live.route)} m`;
-  else $('recText').textContent = `Medindo sinal · ${live.session.samples.length} leituras` + (A && A.coverage != null ? ` · ${Math.round(A.coverage * 100)}% das rotas` : '');
+  const wait = !gpsOk() ? ' · ⚠ esperando GPS' : '';
+  if (live.mode === 'route') $('recText').textContent = `Gravando rota · ${routeLen(live.route)} m${wait}`;
+  else $('recText').textContent = `Medindo · ${live.session.samples.length} leituras` + (A && A.coverage != null ? ` · ${Math.round(A.coverage * 100)}%` : '') + wait;
 }
 function renderScanList() {
   const s = live.scan, el = $('scanList');
@@ -620,12 +654,22 @@ function renderScanList() {
 function checkWarnings() {
   const w = live.wifi, el = $('warnBanner');
   let msg = '';
-  if (w && w.locOn === false) msg = 'A localização do aparelho está desligada: sem GPS e sem BSSID do AP. <button id="wLoc">Ligar</button>';
+  let st = null; try { st = live.status; } catch (e) {}
+  const S = P.settings;
+  if (st && st.coarseOnly) msg = 'O app está com localização APROXIMADA (erra centenas de metros). Ative “Usar local exato/preciso” nas permissões. <button id="wApp">Abrir permissões</button>';
+  else if (w && w.locOn === false) msg = 'A localização do aparelho está desligada: sem GPS e sem BSSID do AP. <button id="wLoc">Ligar</button>';
   else if (w && w.wifiOn === false) msg = 'O Wi-Fi está desligado. <button id="wWifi">Abrir Wi-Fi</button>';
   else if (w && w.connected && w.bssid === '02:00:00:00:00:00') msg = 'Sem permissão de localização: o app não consegue identificar o AP. <button id="wPerm">Permitir</button>';
+  else if (w && !gpsOk()) {
+    const sats = w.sats != null ? w.sats : 0;
+    const acc = live.loc && locFresh() ? `precisão ±${Math.round(live.loc.acc)} m` : 'sem posição de GPS';
+    msg = `GPS fraco (${acc}, ${sats} satélites em uso). Dentro de galpão ou debaixo de cobertura o GPS não funciona. Vá para céu aberto e espere 30–60 s.` +
+      (live.mode !== 'idle' ? ' Leituras sem GPS bom não são gravadas.' : '');
+  }
   if (el.dataset.msg === msg) return;
   el.dataset.msg = msg; el.innerHTML = msg; el.hidden = !msg;
-  const b1 = $('wLoc'), b2 = $('wWifi'), b3 = $('wPerm');
+  const b1 = $('wLoc'), b2 = $('wWifi'), b3 = $('wPerm'), b4 = $('wApp');
+  if (b4) b4.onclick = () => BR.openAppSettings && BR.openAppSettings();
   if (b1) b1.onclick = () => BR.openLocationSettings();
   if (b2) b2.onclick = () => BR.openWifiSettings();
   if (b3) b3.onclick = () => BR.requestPermissions();
@@ -725,6 +769,7 @@ function fillSettings() {
   $('sName').value = P.name; $('sInterval').value = S.intervalMs; $('sAcc').value = S.maxAcc;
   $('sGood').value = S.good; $('sFair').value = S.fair; $('sPing').checked = !!S.pingEnabled;
   $('sPingTarget').value = S.pingTarget || ''; $('sScan').value = S.scanEveryS;
+  $('sGpsOnly').checked = !!S.gpsOnly; $('sSmooth').checked = !!S.smooth;
 }
 function readSettings() {
   const S = P.settings, num = (id, d) => { const v = parseFloat($(id).value); return isFinite(v) ? v : d; };
@@ -732,6 +777,7 @@ function readSettings() {
   S.intervalMs = Math.max(250, num('sInterval', 1000)); S.maxAcc = Math.max(3, num('sAcc', 25));
   S.good = num('sGood', -67); S.fair = num('sFair', -75);
   if (S.fair >= S.good) { S.fair = S.good - 5; toast('“Aceitável” deve ser menor que “bom”: ajustei'); }
+  S.gpsOnly = $('sGpsOnly').checked; S.smooth = $('sSmooth').checked;
   S.pingEnabled = $('sPing').checked; S.pingTarget = $('sPingTarget').value.trim(); S.scanEveryS = Math.max(0, num('sScan', 30));
   save(true); restartSensors(); fillSettings(); refresh(); toast('Configurações salvas');
 }
@@ -820,3 +866,6 @@ try { const st = JSON.parse(BR.status()); $('devInfo').textContent = `Aparelho: 
 refresh();
 if (hasData()) fitAll();
 restartSensors();
+function pollStatus() { try { live.status = JSON.parse(BR.status()); } catch (e) {} checkWarnings(); }
+pollStatus(); setInterval(pollStatus, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { pollStatus(); restartSensors(); } });

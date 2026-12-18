@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -41,6 +42,10 @@ class SensorHub(private val act: MainActivity, private val emit: (String) -> Uni
     private val pingInFlight = AtomicBoolean(false)
     private var lastPingAt = 0L
     private var receiverOn = false
+    private var gnssCb: GnssStatus.Callback? = null
+    @Volatile private var satUsed = 0
+    @Volatile private var satSeen = 0
+    @Volatile private var lastGpsFix = 0L
 
     private val locListener = object : LocationListener {
         override fun onLocationChanged(loc: Location) = emitLocation(loc)
@@ -93,6 +98,19 @@ class SensorHub(private val act: MainActivity, private val emit: (String) -> Uni
             try {
                 lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { emitLocation(it, stale = true) }
             } catch (_: Exception) {}
+            try {
+                val cb = object : GnssStatus.Callback() {
+                    override fun onSatelliteStatusChanged(status: GnssStatus) {
+                        var used = 0
+                        for (i in 0 until status.satelliteCount) if (status.usedInFix(i)) used++
+                        satUsed = used
+                        satSeen = status.satelliteCount
+                    }
+                    override fun onStopped() { satUsed = 0 }
+                }
+                lm.registerGnssStatusCallback(cb, handler)
+                gnssCb = cb
+            } catch (_: Exception) {}
         }
 
         if (!receiverOn) {
@@ -110,6 +128,8 @@ class SensorHub(private val act: MainActivity, private val emit: (String) -> Uni
         running = false
         handler.removeCallbacks(tick)
         try { lm.removeUpdates(locListener) } catch (_: Exception) {}
+        gnssCb?.let { try { lm.unregisterGnssStatusCallback(it) } catch (_: Exception) {} }
+        gnssCb = null
         if (receiverOn) {
             try { act.unregisterReceiver(scanReceiver) } catch (_: Exception) {}
             receiverOn = false
@@ -133,6 +153,7 @@ class SensorHub(private val act: MainActivity, private val emit: (String) -> Uni
     // ---------------------------------------------------------------------
 
     private fun emitLocation(loc: Location, stale: Boolean = false) {
+        if (loc.provider == LocationManager.GPS_PROVIDER && !stale) lastGpsFix = System.currentTimeMillis()
         val o = JSONObject()
             .put("t", System.currentTimeMillis())
             .put("lat", loc.latitude)
@@ -141,6 +162,8 @@ class SensorHub(private val act: MainActivity, private val emit: (String) -> Uni
             .put("speed", if (loc.hasSpeed()) loc.speed.toDouble() else -1.0)
             .put("provider", loc.provider ?: "")
             .put("stale", stale)
+            .put("sats", satUsed)
+            .put("satsSeen", satSeen)
         emit("Native.onLocation($o)")
     }
 
@@ -149,6 +172,9 @@ class SensorHub(private val act: MainActivity, private val emit: (String) -> Uni
         val o = JSONObject().put("t", System.currentTimeMillis())
         o.put("wifiOn", isWifiEnabled())
         o.put("locOn", isLocationEnabled())
+        o.put("sats", satUsed)
+        o.put("satsSeen", satSeen)
+        o.put("gpsAge", if (lastGpsFix == 0L) -1 else System.currentTimeMillis() - lastGpsFix)
         try {
             val info = wifi.connectionInfo
             if (info != null) {

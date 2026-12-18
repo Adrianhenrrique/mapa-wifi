@@ -105,6 +105,8 @@
     <h4>Configurações</h4>
     <div class="form">
       <label>Nome do projeto<input id="sName"></label>
+      <label class="chk"><input type="checkbox" id="sGpsOnly"> Usar só GPS (ignora posição estimada pela rede, que erra muito)</label>
+      <label class="chk"><input type="checkbox" id="sSmooth"> Suavizar posição (filtro contra o “pula-pula” do GPS)</label>
       <label>Intervalo de leitura (ms)<input id="sInterval" type="number" min="250" step="250"></label>
       <label>Precisão máxima aceita do GPS (m)<input id="sAcc" type="number" min="3" max="100"></label>
       <label>Sinal BOM a partir de (dBm)<input id="sGood" type="number"></label>

@@ -84,11 +84,11 @@
         const x = p.x + gauss() * 2, y = p.y + gauss() * 2;
         const [lat, lon] = toLatLon(x, y);
         const now = Date.now();
-        Native.onLocation({ t: now, lat, lon, acc: 4 + Math.round(Math.random() * 5), speed: sim.speed, provider: 'gps' });
+        Native.onLocation({ t: now, lat, lon, acc: 4 + Math.round(Math.random() * 5), speed: sim.speed, provider: 'gps', sats: 11 });
         const w = wifiAt(p.x, p.y, sim.st);
         sim.last = w;
         Native.onWifi({
-          t: now, wifiOn: true, locOn: true, connected: w.connected, rssi: w.rssi,
+          t: now, wifiOn: true, locOn: true, sats: 11, gpsAge: 0, connected: w.connected, rssi: w.rssi,
           bssid: w.connected ? w.ap.b : '', ssid: w.connected ? w.ap.s : '',
           freq: w.connected ? w.ap.f : 0, link: w.connected ? Math.max(6, Math.round((w.rssi + 95) * 9)) : 0,
           gateway: '10.0.0.1'
@@ -109,8 +109,8 @@
       }, 800);
       return true;
     },
-    status() { return JSON.stringify({ location: true, locationEnabled: true, wifiEnabled: true, device: 'Navegador (simulação)', android: '-', sdk: 0 }); },
-    requestPermissions() {}, openLocationSettings() {}, openWifiSettings() {},
+    status() { return JSON.stringify({ coarseOnly: false, location: true, locationEnabled: true, wifiEnabled: true, device: 'Navegador (simulação)', android: '-', sdk: 0 }); },
+    requestPermissions() {}, openLocationSettings() {}, openAppSettings() {}, openWifiSettings() {},
     save(json) { try { localStorage.setItem(LS_KEY, json); return true; } catch (e) { return false; } },
     load() { try { return localStorage.getItem(LS_KEY) || ''; } catch (e) { return ''; } },
     exportFile(name, content, mime) {
