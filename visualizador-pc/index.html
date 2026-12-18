@@ -27,6 +27,10 @@
     <button id="btnBase" title="Fundo do mapa">▦</button>
   </div>
   <div id="legend"></div>
+  <div id="arHint" hidden>
+    <div id="arText"></div>
+    <div class="row"><button id="arFix">📍 Corrigir posição</button><button id="arOff">Voltar ao GPS</button></div>
+  </div>
   <div id="recBar" hidden><span class="dot"></span><span id="recText"></span><button id="recStop">Parar</button></div>
 </main>
 
@@ -40,6 +44,7 @@
   </nav>
 
   <div class="tab on" id="tab-area">
+    <div class="seg posSeg"><button data-pos="gps" class="on">📡 GPS (pátio)</button><button data-pos="ar">📷 Câmera (interno)</button></div>
     <p class="hint">Primeiro mapeie o espaço: percorra (a pé ou no veículo) todos os caminhos que os manobristas usam — portaria, balança, docas, vagas de carreta. Marque os pontos de referência no caminho.</p>
     <div class="row">
       <button id="btnRoute" class="primary big">● Gravar rota</button>
@@ -53,6 +58,7 @@
   </div>
 
   <div class="tab" id="tab-sinal">
+    <div class="seg posSeg"><button data-pos="gps" class="on">📡 GPS (pátio)</button><button data-pos="ar">📷 Câmera (interno)</button></div>
     <div id="gauge">
       <div class="gtop"><span class="dbm" id="gDbm">—</span><span class="gq" id="gQual"></span></div>
       <div class="bar"><i id="gBar"></i></div>

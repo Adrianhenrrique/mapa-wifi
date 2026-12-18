@@ -101,6 +101,20 @@
       }, interval);
     },
     stop() { if (sim.timer) clearInterval(sim.timer); sim.timer = null; },
+    // modo câmera simulado: pose em um sistema girado 37° e deslocado, com 2% de deriva
+    arStart() {
+      setTimeout(() => Native.onArStatus({ status: 'ok' }), 300);
+      if (sim.arTimer) return;
+      const th = 37 * Math.PI / 180, c = Math.cos(th), s = Math.sin(th);
+      sim.arTimer = setInterval(() => {
+        const p = pos(sim.s);
+        const u = (p.x - 10) * 1.02, v = (p.y - 10) * 1.02;
+        const x = c * u - s * v + 3, z = -(s * u + c * v) + 5;
+        Native.onArPose({ t: Date.now(), state: 'TRACKING', x, y: 1.4, z });
+      }, 200);
+    },
+    arStop() { clearInterval(sim.arTimer); sim.arTimer = null; },
+    _truth() { const p = pos(sim.s); return toLatLon(p.x, p.y); },
     requestScan() {
       setTimeout(() => {
         const w = sim.last;

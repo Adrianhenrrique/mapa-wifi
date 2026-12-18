@@ -17,7 +17,7 @@ function newProject() {
 }
 
 let P = newProject();
-const live = { kf: {}, rejected: 0, skipped: 0, raw: null, loc: null, wifi: null, ping: null, scan: null, mode: 'idle', route: null, session: null, follow: true, scanTimer: null };
+const live = { posMode: 'gps', ar: { pose: null, cps: [], fit: null, run: null, awaiting: false, starting: false, pendingInstall: false }, kf: {}, rejected: 0, skipped: 0, raw: null, loc: null, wifi: null, ping: null, scan: null, mode: 'idle', route: null, session: null, follow: true, scanTimer: null };
 const view = { tab: 'area', metric: 'avg', cell: 5, points: false, roams: true, aps: true, zones: true, base: 0 };
 
 /* ------------------------------------------------------------------ persistência */
@@ -109,6 +109,8 @@ const L_aps = L.layerGroup().addTo(map);
 const L_zones = L.layerGroup().addTo(map);
 const L_marks = L.layerGroup().addTo(map);
 const L_live = L.layerGroup().addTo(map);
+const L_cp = L.layerGroup().addTo(map);
+map.on('click', (e) => { if (live.posMode === 'ar' && (live.ar.awaiting || live.ar.cps.length < 2)) arAddControl(e.latlng.lat, e.latlng.lng); });
 let meMarker = null, meCircle = null, liveRouteLine = null;
 
 map.on('dragstart', () => { live.follow = false; $('btnCenter').classList.remove('on'); });
@@ -139,6 +141,7 @@ window.Native = {
   onLocation(l) {
     const S = P.settings;
     if (l.sats != null) live.sats = l.sats;
+    if (live.posMode === 'ar') return; // no modo câmera a posição vem do ARCore
     // posição por rede (antena/Wi-Fi) erra dezenas de metros: no modo "só GPS" ela é ignorada
     if (l.provider !== 'gps' && !l.stale) {
       if (S.gpsOnly) return;
@@ -154,10 +157,10 @@ window.Native = {
     live.raw = l;
     const out = Object.assign({}, l);
     if (S.smooth && !l.stale) { const k = kalman(l); out.lat = k.lat; out.lon = k.lon; }
-    live.loc = out;
-    updateChips(); updateMe(); checkWarnings();
-    if (live.mode === 'route') addRoutePoint(out);
+    setLoc(out);
   },
+  onArPose(p) { arPose(p); },
+  onArStatus(st) { arStatus(st.status || ''); },
   onWifi(w) {
     live.wifi = w;
     updateChips(); updateGauge(); checkWarnings();
@@ -168,7 +171,9 @@ window.Native = {
     live.scan = s;
     renderScanList();
     if (live.mode === 'signal' && locFresh()) {
-      live.session.scans.push({ t: s.t, la: live.loc.lat, lo: live.loc.lon, a: Math.round(live.loc.acc), aps: s.aps.map(a => [a.bssid, a.ssid, a.rssi, a.freq]) });
+      const sc = { t: s.t, la: live.loc.lat, lo: live.loc.lon, a: Math.round(live.loc.acc), aps: s.aps.map(a => [a.bssid, a.ssid, a.rssi, a.freq]) };
+      if (live.loc.provider === 'ar') Object.assign(sc, { t: live.loc.t, ar: live.ar.run, ax: live.loc.ax, az: live.loc.az });
+      live.session.scans.push(sc);
     }
   },
   onStatus(s) { if (s.type === 'providerDisabled' && s.provider === 'gps') toast('⚠ GPS desligado'); },
@@ -179,6 +184,151 @@ function restartSensors() {
   const s = P.settings;
   try { BR.start(+s.intervalMs || 1000, !!s.pingEnabled, s.pingTarget || '', +s.pingEveryMs || 2000); } catch (e) { console.error(e); }
 }
+function setLoc(out) {
+  live.loc = out;
+  updateChips(); updateMe(); checkWarnings();
+  if (live.mode === 'route') addRoutePoint(out);
+}
+
+/* ------------------------------------------------------------------ modo interno (câmera / ARCore) */
+function setPosMode(mode) {
+  if (mode === live.posMode && !(mode === 'ar' && !live.ar.run)) return;
+  if (live.mode !== 'idle') { toast('Pare a gravação antes de trocar o modo de posição'); return; }
+  if (mode === 'ar') {
+    if (!BR.arStart) return toast('Atualize o app para usar o modo câmera');
+    live.ar.starting = true;
+    arHint('Ligando a câmera…');
+    BR.arStart();
+  } else {
+    if (BR.arStop) BR.arStop();
+    live.posMode = 'gps'; live.ar.run = null; live.ar.fit = null; live.ar.awaiting = false; live.loc = null; live.kf = {};
+    $('arHint').hidden = true; L_cp.clearLayers();
+    syncPosSeg(); restartSensors(); toast('Modo GPS');
+  }
+}
+function syncPosSeg() {
+  document.querySelectorAll('.posSeg button').forEach(b => b.classList.toggle('on', b.dataset.pos === live.posMode));
+}
+function arStatus(st) {
+  const A2 = live.ar;
+  if (st === 'ok') {
+    A2.starting = false; A2.pendingInstall = false;
+    if (live.posMode !== 'ar') {
+      live.posMode = 'ar'; live.loc = null;
+      A2.run = uid(); A2.cps = []; A2.fit = null; A2.awaiting = true; L_cp.clearLayers();
+      P.arRuns = P.arRuns || {}; P.arRuns[A2.run] = { start: Date.now(), cps: [] };
+      syncPosSeg(); arHintUpdate(); BR.vibrate(40);
+    }
+  } else if (st === 'camera') arHint('Permita o uso da câmera para o modo interno.');
+  else if (st === 'camera_ok') BR.arStart();
+  else if (st === 'camera_denied') { A2.starting = false; $('arHint').hidden = true; toast('Sem câmera não dá para usar o modo interno'); }
+  else if (st === 'installing') { A2.pendingInstall = true; arHint('Instale ou atualize o “Google Play Services para RA” na Play Store e volte para o app.'); }
+  else if (st === 'unsupported') { A2.starting = false; $('arHint').hidden = true; toast('Este aparelho não é compatível com ARCore (modo câmera)'); syncPosSeg(); }
+  else if (st === 'declined') { A2.starting = false; $('arHint').hidden = true; toast('Instalação do ARCore recusada'); }
+  else if (st.startsWith('warn:')) console.warn(st);
+  else if (st.startsWith('error:')) { A2.starting = false; toast('Erro na câmera: ' + st.slice(6)); if (live.posMode !== 'ar') $('arHint').hidden = true; }
+}
+function arHint(txt, cls) {
+  const h = $('arHint'); h.hidden = false; $('arText').innerHTML = txt;
+  h.className = cls || '';
+  const fixable = live.posMode === 'ar';
+  $('arFix').hidden = !fixable || live.ar.cps.length < 2;
+}
+function arHintUpdate() {
+  const A2 = live.ar, p = A2.pose;
+  if (live.posMode !== 'ar') return;
+  const lost = !p || p.state !== 'TRACKING';
+  const reasons = { INSUFFICIENT_LIGHT: 'pouca luz', EXCESSIVE_MOTION: 'movimento rápido demais', INSUFFICIENT_FEATURES: 'a câmera não vê detalhes (parede lisa/chão liso)', CAMERA_UNAVAILABLE: 'câmera ocupada por outro app', BAD_STATE: 'reiniciando' };
+  if (lost) {
+    const why = p && p.reason && reasons[p.reason] ? ' (' + reasons[p.reason] + ')' : '';
+    return arHint(`⚠ Câmera procurando referências${why}. Aponte o celular para a frente, para prateleiras/paletes/colunas, e mexa devagar.`, 'warn');
+  }
+  if (A2.cps.length === 0) return arHint('<b>Calibração 1/2:</b> toque no mapa exatamente onde você está agora (ou num 📍 ponto de referência).', 'await');
+  if (A2.cps.length === 1) {
+    const d = Math.hypot(p.x - A2.cps[0].ax, p.z - A2.cps[0].az);
+    return arHint(`<b>Calibração 2/2:</b> ande em linha reta pelo menos 10 m (já andou ${d.toFixed(0)} m) e toque de novo no mapa onde você está.`, 'await');
+  }
+  if (A2.awaiting) return arHint('Toque no mapa (ou num 📍 ponto) onde você está agora para corrigir.', 'await');
+  const d = A2.cps.length ? Math.hypot(p.x - A2.cps[A2.cps.length - 1].ax, p.z - A2.cps[A2.cps.length - 1].az) : 0;
+  arHint(`✔ Câmera rastreando. ${Math.round(d)} m desde a última correção.` + (d > 60 ? ' <b>Corrija a posição num ponto conhecido</b> para não acumular erro.' : ' Corrija sempre que passar por um ponto conhecido.'));
+}
+let arHintT = 0;
+function arPose(p) {
+  const A2 = live.ar;
+  A2.pose = p;
+  if (Date.now() - arHintT > 700) { arHintT = Date.now(); arHintUpdate(); }
+  if (live.posMode !== 'ar' || p.state !== 'TRACKING' || !A2.fit) return;
+  const [lat, lon] = arToMap(p.x, p.z, p.t);
+  const last = A2.cps[A2.cps.length - 1];
+  const d = Math.hypot(p.x - last.ax, p.z - last.az);
+  setLoc({ t: p.t, lat, lon, acc: Math.min(20, 1.5 + 0.03 * d), speed: -1, provider: 'ar', ax: p.x, az: p.z });
+}
+function arAddControl(lat, lon) {
+  const A2 = live.ar, p = A2.pose;
+  if (!p || p.state !== 'TRACKING') return toast('Espere a câmera rastrear (mexa o celular devagar)');
+  if (A2.cps.length === 1 && Math.hypot(p.x - A2.cps[0].ax, p.z - A2.cps[0].az) < 8) return toast('Ande pelo menos 10 m em linha reta antes do 2º toque');
+  ensureOrigin(lat, lon);
+  const cp = { t: p.t, ax: p.x, az: p.z, lat, lon };
+  A2.cps.push(cp);
+  if (P.arRuns && P.arRuns[A2.run]) P.arRuns[A2.run].cps = A2.cps;
+  L.marker([lat, lon], { icon: L.divIcon({ className: '', html: '<div class="cp"></div>', iconSize: [14, 14], iconAnchor: [7, 7] }), interactive: false }).addTo(L_cp);
+  BR.vibrate(40);
+  if (A2.cps.length >= 2) {
+    A2.fit = arFit(A2.cps);
+    A2.awaiting = false;
+    arRecompute();
+    toast(A2.cps.length === 2 ? 'Calibrado ✔ Agora pode gravar' : 'Posição corrigida ✔');
+    arPose(p);
+  }
+  arHintUpdate(); save();
+}
+// encaixe rígido (rotação + deslocamento) do sistema da câmera para o mapa, por mínimos quadrados
+function arFit(cps) {
+  const A0 = cps.map(c => [c.ax, -c.az]), B0 = cps.map(c => toXY(c.lat, c.lon)), n = cps.length;
+  const ca = [0, 0], cb = [0, 0];
+  A0.forEach(a => { ca[0] += a[0] / n; ca[1] += a[1] / n; });
+  B0.forEach(b => { cb[0] += b[0] / n; cb[1] += b[1] / n; });
+  let sc = 0, ss = 0;
+  for (let i = 0; i < n; i++) {
+    const au = A0[i][0] - ca[0], av = A0[i][1] - ca[1], bu = B0[i][0] - cb[0], bv = B0[i][1] - cb[1];
+    sc += au * bu + av * bv; ss += au * bv - av * bu;
+  }
+  const th = Math.atan2(ss, sc), c = Math.cos(th), s = Math.sin(th);
+  const tx = cb[0] - (c * ca[0] - s * ca[1]), ty = cb[1] - (s * ca[0] + c * ca[1]);
+  const T = (u, v) => [c * u - s * v + tx, s * u + c * v + ty];
+  const res = cps.map((cp, i) => { const q = T(A0[i][0], A0[i][1]); return [B0[i][0] - q[0], B0[i][1] - q[1]]; });
+  return { T, res, cps: cps.slice() };
+}
+// converte pose da câmera para lat/lon, distribuindo o erro (drift) entre os pontos de correção
+function arToMap(ax, az, t, F) {
+  F = F || live.ar.fit;
+  const q = F.T(ax, -az), cps = F.cps, r = F.res;
+  let off;
+  if (t <= cps[0].t) off = r[0];
+  else if (t >= cps[cps.length - 1].t) off = r[r.length - 1];
+  else {
+    let i = 0; while (i < cps.length - 2 && t >= cps[i + 1].t) i++;
+    const k = (t - cps[i].t) / Math.max(1, cps[i + 1].t - cps[i].t);
+    off = [r[i][0] + (r[i + 1][0] - r[i][0]) * k, r[i][1] + (r[i + 1][1] - r[i][1]) * k];
+  }
+  return fromXY(q[0] + off[0], q[1] + off[1]);
+}
+// após nova correção, reposiciona tudo que foi gravado nesta sessão da câmera
+function arRecompute() {
+  const run = live.ar.run, F = live.ar.fit;
+  if (!run || !F) return;
+  for (const ses of P.sessions) for (const s of ses.samples) if (s.ar === run) { const [la, lo] = arToMap(s.ax, s.az, s.t, F); s.la = +la.toFixed(7); s.lo = +lo.toFixed(7); }
+  for (const ev of P.sessions.flatMap(x => x.events || [])) if (ev.ar === run) { const [la, lo] = arToMap(ev.ax, ev.az, ev.t, F); ev.la = la; ev.lo = lo; }
+  for (const ses of P.sessions) for (const sc of ses.scans || []) if (sc.ar === run) { const [la, lo] = arToMap(sc.ax, sc.az, sc.t, F); sc.la = la; sc.lo = lo; }
+  for (const r of P.routes.concat(live.route ? [live.route] : [])) for (const pt of r.pts) if (pt[6] === run) { const [la, lo] = arToMap(pt[4], pt[5], pt[3], F); pt[0] = +la.toFixed(7); pt[1] = +lo.toFixed(7); }
+  redrawLive(); refresh();
+}
+function redrawLive() {
+  L_live.clearLayers();
+  if (live.mode === 'route' && live.route) liveRouteLine = L.polyline(live.route.pts.map(p => [p[0], p[1]]), { color: '#38bdf8', weight: 4, renderer }).addTo(L_live);
+  if (live.mode === 'signal' && live.session) live.session.samples.forEach(s => { if (s.a <= P.settings.maxAcc) addPointMarker(s, L_live); });
+}
+
 function distLL(a, b) {
   const kx2 = 111320 * Math.cos(a.lat * Math.PI / 180);
   return Math.hypot((b.lon - a.lon) * kx2, (b.lat - a.lat) * 110540);
@@ -197,8 +347,13 @@ function gpsOk() { return locFresh() && live.loc.acc <= P.settings.maxAcc; }
 function locFresh() { return live.loc && Date.now() - live.loc.t < 4000; }
 
 /* ------------------------------------------------------------------ etapa 1: rotas */
+function arReady() {
+  if (live.posMode !== 'ar') return true;
+  if (!live.ar.fit) { toast('Calibre a câmera primeiro (2 toques no mapa)'); return false; }
+  return true;
+}
 function startRoute() {
-  if (live.mode !== 'idle') return;
+  if (live.mode !== 'idle' || !arReady()) return;
   live.route = { id: uid(), name: 'Rota ' + (P.routes.length + 1), start: Date.now(), pts: [] };
   live.mode = 'route'; live.skipped = 0;
   liveRouteLine = L.polyline([], { color: '#38bdf8', weight: 4, renderer }).addTo(L_live);
@@ -213,7 +368,9 @@ function addRoutePoint(l) {
   const last = pts[pts.length - 1];
   ensureOrigin(l.lat, l.lon);
   if (last && dist(last, [l.lat, l.lon]) < 1.5) return;
-  pts.push([+l.lat.toFixed(7), +l.lon.toFixed(7), Math.round(l.acc), l.t]);
+  const pt = [+l.lat.toFixed(7), +l.lon.toFixed(7), Math.round(l.acc), l.t];
+  if (l.provider === 'ar') pt.push(+l.ax.toFixed(3), +l.az.toFixed(3), live.ar.run);
+  pts.push(pt);
   liveRouteLine.addLatLng([l.lat, l.lon]);
   setRecUI();
 }
@@ -238,7 +395,7 @@ async function addMark() {
 
 /* ------------------------------------------------------------------ etapa 2: sinal */
 function startSignal() {
-  if (live.mode !== 'idle') return;
+  if (live.mode !== 'idle' || !arReady()) return;
   if (!P.routes.length) toast('Dica: grave as rotas (etapa 1) para acompanhar a cobertura');
   let dev = 'Android'; try { dev = JSON.parse(BR.status()).device; } catch (e) {}
   live.session = { id: uid(), name: 'Medição ' + (P.sessions.length + 1), start: Date.now(), end: null, device: dev, samples: [], scans: [], events: [] };
@@ -263,13 +420,15 @@ function recordSample() {
     c: w.connected ? 1 : 0, r: w.connected ? w.rssi : null, b: w.connected ? w.bssid : '', s: w.connected ? w.ssid : '',
     f: w.connected ? w.freq : 0, l: w.connected ? w.link : 0, p,
   };
+  if (l.provider === 'ar') { s.ar = live.ar.run; s.ax = +l.ax.toFixed(3); s.az = +l.az.toFixed(3); }
+  const evAr = l.provider === 'ar' ? { ar: live.ar.run, ax: s.ax, az: s.az } : {};
   // eventos: troca de AP (roaming) e queda de conexão
   const prev = live.last;
   if (prev) {
     if (prev.c && s.c && prev.b !== s.b) {
-      ses.events.push({ k: 'roam', t: now, la: s.la, lo: s.lo, from: prev.b, to: s.b, r1: prev.r, r2: s.r });
+      ses.events.push(Object.assign({ k: 'roam', t: now, la: s.la, lo: s.lo, from: prev.b, to: s.b, r1: prev.r, r2: s.r }, evAr));
     } else if (prev.c && !s.c) {
-      ses.events.push({ k: 'drop', t: now, la: s.la, lo: s.lo, from: prev.b, r1: prev.r });
+      ses.events.push(Object.assign({ k: 'drop', t: now, la: s.la, lo: s.lo, from: prev.b, r1: prev.r }, evAr));
       BR.vibrate(250);
     }
   }
@@ -466,7 +625,9 @@ function drawMap() {
       .bindPopup(`<b>${esc(r.name)}</b><br>${routeLen(r)} m · ${fmtTime(r.start)}`).addTo(L_routes);
   }
   for (const m of P.marks) {
-    L.marker([m.lat, m.lon], { icon: L.divIcon({ className: '', html: `<span class="mk">📍 ${esc(m.name)}</span>`, iconSize: null }) }).addTo(L_marks);
+    L.marker([m.lat, m.lon], { icon: L.divIcon({ className: '', html: `<span class="mk">📍 ${esc(m.name)}</span>`, iconSize: null }) })
+      .on('click', () => { if (live.posMode === 'ar' && (live.ar.awaiting || live.ar.cps.length < 2)) arAddControl(m.lat, m.lon); else toast(m.name); })
+      .addTo(L_marks);
   }
   if (!P.origin) { drawLegend(); return; }
 
@@ -604,7 +765,8 @@ function updateChips() {
   const g = $('chipGps');
   const sats = w && w.sats != null ? w.sats : live.sats;
   const satTxt = sats != null ? ` · ${sats} sat` : '';
-  if (l && locFresh()) { g.textContent = `GPS ±${Math.round(l.acc)} m${satTxt}`; g.className = 'chip ' + (l.acc <= P.settings.maxAcc ? (l.acc <= 10 ? 'good' : 'fair') : 'bad'); }
+  if (live.posMode === 'ar') { const ok = l && locFresh(); g.textContent = ok ? `📷 ±${Math.round(l.acc)} m` : '📷 calibrando'; g.className = 'chip ' + (ok ? 'good' : 'fair'); }
+  else if (l && locFresh()) { g.textContent = `GPS ±${Math.round(l.acc)} m${satTxt}`; g.className = 'chip ' + (l.acc <= P.settings.maxAcc ? (l.acc <= 10 ? 'good' : 'fair') : 'bad'); }
   else if (w) { g.textContent = `sem GPS${satTxt}`; g.className = 'chip bad'; }
   const c = $('chipWifi');
   if (w) {
@@ -638,7 +800,7 @@ function setRecUI() {
   r.disabled = live.mode === 'signal'; s.disabled = live.mode === 'route';
   if (live.mode === 'idle') { bar.hidden = true; return; }
   bar.hidden = false;
-  const wait = !gpsOk() ? ' · ⚠ esperando GPS' : '';
+  const wait = !gpsOk() ? (live.posMode === 'ar' ? ' · ⚠ câmera sem rastreio' : ' · ⚠ esperando GPS') : '';
   if (live.mode === 'route') $('recText').textContent = `Gravando rota · ${routeLen(live.route)} m${wait}`;
   else $('recText').textContent = `Medindo · ${live.session.samples.length} leituras` + (A && A.coverage != null ? ` · ${Math.round(A.coverage * 100)}%` : '') + wait;
 }
@@ -660,7 +822,7 @@ function checkWarnings() {
   else if (w && w.locOn === false) msg = 'A localização do aparelho está desligada: sem GPS e sem BSSID do AP. <button id="wLoc">Ligar</button>';
   else if (w && w.wifiOn === false) msg = 'O Wi-Fi está desligado. <button id="wWifi">Abrir Wi-Fi</button>';
   else if (w && w.connected && w.bssid === '02:00:00:00:00:00') msg = 'Sem permissão de localização: o app não consegue identificar o AP. <button id="wPerm">Permitir</button>';
-  else if (w && !gpsOk()) {
+  else if (w && !gpsOk() && live.posMode !== 'ar') {
     const sats = w.sats != null ? w.sats : 0;
     const acc = live.loc && locFresh() ? `precisão ±${Math.round(live.loc.acc)} m` : 'sem posição de GPS';
     msg = `GPS fraco (${acc}, ${sats} satélites em uso). Dentro de galpão ou debaixo de cobertura o GPS não funciona. Vá para céu aberto e espere 30–60 s.` +
@@ -803,6 +965,9 @@ $('btnRoute').onclick = () => live.mode === 'route' ? stopRoute() : startRoute()
 $('btnSignal').onclick = () => live.mode === 'signal' ? stopSignal() : startSignal();
 $('recStop').onclick = () => live.mode === 'route' ? stopRoute() : stopSignal();
 $('btnMark').onclick = addMark;
+document.querySelectorAll('.posSeg button').forEach(b => b.onclick = () => setPosMode(b.dataset.pos));
+$('arFix').onclick = () => { live.ar.awaiting = true; arHintUpdate(); };
+$('arOff').onclick = () => setPosMode('gps');
 $('btnScan').onclick = () => { if (BR.requestScan()) toast('Procurando APs…'); else toast('O Android limitou as varreduras; tente em alguns segundos'); };
 $('btnCenter').onclick = () => { live.follow = true; $('btnCenter').classList.add('on'); if (live.loc) map.setView([live.loc.lat, live.loc.lon], Math.max(map.getZoom(), 18)); else toast('Aguardando GPS…'); };
 $('btnFit').onclick = fitAll;
@@ -823,6 +988,7 @@ $('btnDemo').onclick = async () => { if (!hasData() || await confirmBox('Gerar e
 $('btnReset').onclick = async () => {
   if (live.mode !== 'idle') return toast('Pare a gravação primeiro');
   if (!await confirmBox('Novo projeto', 'Apaga rotas, pontos e medições deste aparelho. Exporte o .json antes se quiser guardar.')) return;
+  if (live.posMode === 'ar') setPosMode('gps');
   P = newProject(); save(true); fillSettings(); refresh(); toast('Projeto novo criado');
 };
 
@@ -852,6 +1018,7 @@ window.App = {
   handleBack() {
     if (!$('modal').hidden) { $('mCancel').click(); return true; }
     if (live.mode !== 'idle') { toast('Pare a gravação antes de sair'); return true; }
+    if (live.posMode === 'ar') { setPosMode('gps'); return true; }
     save(true); return false;
   },
 };
@@ -868,4 +1035,6 @@ if (hasData()) fitAll();
 restartSensors();
 function pollStatus() { try { live.status = JSON.parse(BR.status()); } catch (e) {} checkWarnings(); }
 pollStatus(); setInterval(pollStatus, 5000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { pollStatus(); restartSensors(); } });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { pollStatus(); restartSensors(); if (live.ar.pendingInstall) BR.arStart(); }
+});

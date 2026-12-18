@@ -34,4 +34,5 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("com.google.ar:core:1.44.0")
 }

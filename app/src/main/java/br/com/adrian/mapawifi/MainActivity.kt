@@ -8,7 +8,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -26,6 +28,8 @@ class MainActivity : Activity() {
         private set
     lateinit var sensors: SensorHub
         private set
+    lateinit var ar: ArTracker
+        private set
 
     private var fileCallback: ValueCallback<Array<Uri>>? = null
 
@@ -35,9 +39,17 @@ class MainActivity : Activity() {
 
         WebView.setWebContentsDebuggingEnabled(true)
         webView = WebView(this)
-        setContentView(webView)
+        val root = FrameLayout(this)
+        root.addView(webView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        setContentView(root)
 
         sensors = SensorHub(this) { js -> sendJs(js) }
+        ar = ArTracker(this) { js -> sendJs(js) }
+        // prévia pequena da câmera no canto do mapa (só aparece no modo interno)
+        root.addView(ar.view, FrameLayout.LayoutParams(dp(105), dp(140), Gravity.TOP or Gravity.START).apply {
+            leftMargin = dp(10)
+            topMargin = dp(185)
+        })
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -74,6 +86,8 @@ class MainActivity : Activity() {
         webView.loadUrl("file:///android_asset/www/index.html")
     }
 
+    fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
     fun sendJs(js: String) {
         runOnUiThread {
             if (!isFinishing) webView.evaluateJavascript("try{$js}catch(e){console.error(e)}", null)
@@ -99,6 +113,10 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CAM) {
+            val ok = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            sendJs("window.Native && Native.onArStatus(${JSONObject().put("status", if (ok) "camera_ok" else "camera_denied")})")
+        }
         if (requestCode == REQ_PERMS) {
             val o = JSONObject().put("location", hasLocationPermission())
             sendJs("window.Native && Native.onPermissions($o)")
@@ -129,7 +147,18 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        ar.onActivityResume()
+    }
+
+    override fun onPause() {
+        ar.onActivityPause()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        ar.close()
         sensors.stop()
         sensors.shutdown()
         webView.destroy()
@@ -139,5 +168,6 @@ class MainActivity : Activity() {
     companion object {
         const val REQ_PERMS = 10
         const val REQ_FILE = 11
+        const val REQ_CAM = 12
     }
 }

@@ -28,6 +28,20 @@ class WifiBridge(private val act: MainActivity) {
         act.runOnUiThread { act.sensors.stop() }
     }
 
+    /** Liga o modo interno (ARCore). Resposta chega em Native.onArStatus({status}). */
+    @JavascriptInterface
+    fun arStart() {
+        act.runOnUiThread {
+            val st = act.ar.start()
+            act.sendJs("Native.onArStatus(${JSONObject().put("status", st)})")
+        }
+    }
+
+    @JavascriptInterface
+    fun arStop() {
+        act.runOnUiThread { act.ar.stop() }
+    }
+
     @JavascriptInterface
     fun requestScan(): Boolean = act.sensors.requestScan()
 

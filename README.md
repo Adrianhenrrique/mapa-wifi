@@ -34,6 +34,22 @@ Stack: Kotlin (Activity + WebView) e interface em HTML/JS com Leaflet embutido. 
 
 **Vários aparelhos:** cada coletor/celular mede e exporta o seu `.json`. Em um deles (ou no PC), use **Importar** e escolha "juntar": as medições se somam no mesmo mapa.
 
+## Modo interno (câmera) — para dentro do galpão
+
+Dentro do galpão o GPS não funciona. Nesse caso use o botão **📷 Câmera (interno)**, nas abas Área ou Sinal. O app usa o **ARCore** do Google, que acompanha o seu deslocamento pela câmera e pelos sensores do celular.
+
+1. Toque em **📷 Câmera (interno)**. Na primeira vez, o Android pede a câmera e pode pedir para instalar o **"Google Play Services para RA"** (gratuito).
+2. **Calibração 1/2:** toque no mapa exatamente onde você está, ou num 📍 ponto de referência.
+3. **Calibração 2/2:** ande **10 m ou mais em linha reta** e toque de novo onde está. Com isso o app descobre para que lado o mapa está virado.
+4. Grave a rota ou meça o sinal normalmente. Segure o celular apontado **para a frente**, não para o chão.
+5. Sempre que passar por um ponto conhecido (porta da câmara, coluna, doca), toque em **📍 Corrigir posição** e depois no mapa. O erro acumulado é redistribuído em tudo o que foi gravado desde a correção anterior.
+
+Dicas:
+- **Celular compatível com ARCore:** a maioria dos intermediários e topo de linha é. Coletores industriais geralmente não são. Se não for, o app avisa.
+- **A câmera precisa ver detalhes:** prateleiras, paletes, colunas. Parede ou chão liso, pouca luz e movimento brusco fazem o rastreio se perder. O app avisa quando isso acontece.
+- **Corrija a cada 50–60 m mais ou menos.** O erro acumula com a distância.
+- **Imagem de satélite mostra o telhado.** Para tocar com mais precisão, marque os pontos de referência (📍) na porta do galpão e nas entradas e use esses pontos nas correções.
+
 ## Ver no PC (para apresentar ao TI/chefia)
 
 Abra `visualizador-pc/index.html` no navegador e use **Dados → Importar .json**. O botão **Gerar dados de exemplo** mostra como fica um pátio simulado. No PC o sinal ao vivo é sempre simulado, porque o navegador não consegue ler o Wi-Fi.
@@ -41,7 +57,7 @@ Abra `visualizador-pc/index.html` no navegador e use **Dados → Importar .json*
 ## Limites (vale saber antes de tirar conclusões)
 
 - **Meça com o mesmo tipo de aparelho que os manobristas usam.** Cada rádio/antena lê o RSSI de um jeito. Diferenças de 5 a 10 dB entre modelos são normais. Se eles usam coletor Android (ex.: Urovo), instale o APK em um coletor.
-- **GPS só funciona bem a céu aberto.** No pátio, tudo certo. Dentro do galpão, a posição fica imprecisa. O app descarta leituras com precisão pior que o limite configurado (padrão 25 m).
+- **GPS só funciona bem a céu aberto.** Dentro do galpão, use o modo câmera. No modo GPS, o app ignora a posição estimada pela rede e não grava leituras com precisão pior que o limite (padrão 25 m). O canto superior mostra quantos satélites estão em uso.
 - **Varredura de APs:** a partir do Android 9 o sistema limita a 4 varreduras a cada 2 minutos. Para liberar mais: *Opções do desenvolvedor → desativar "Limitação de busca por Wi-Fi"*. A leitura do AP conectado (RSSI, BSSID) não tem esse limite.
 - **Posição do AP é estimativa**, porque ela vem dos lugares por onde você passou. Se o AP fica longe das rotas, a marca aparece no ponto da rota mais perto dele.
 - **Limites padrão:** bom ≥ −67 dBm (referência comum para voz/tempo real) e aceitável ≥ −75 dBm. Dá para mudar em **Dados → Configurações**.
@@ -55,6 +71,7 @@ MapaWifi/
 ├─ app/src/main/java/.../
 │  ├─ MainActivity.kt              WebView, permissões, importar arquivo
 │  ├─ SensorHub.kt                 GPS, Wi-Fi (RSSI/BSSID), varredura e ping
+│  ├─ ArTracker.kt                 modo interno: ARCore (câmera) → posição em metros
 │  └─ WifiBridge.kt                ponte JS ⇄ Android (salvar, exportar, etc.)
 └─ app/src/main/assets/www/
    ├─ index.html / styles.css
