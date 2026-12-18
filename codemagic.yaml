@@ -1,0 +1,16 @@
+workflows:
+  mapa-wifi-apk:
+    name: Mapa Wi-Fi - APK
+    instance_type: linux_x2
+    max_build_duration: 30
+    environment:
+      java: 17
+    scripts:
+      - name: Configurar SDK
+        script: echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/local.properties"
+      - name: Compilar APK
+        script: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+    artifacts:
+      - app/build/outputs/apk/**/*.apk

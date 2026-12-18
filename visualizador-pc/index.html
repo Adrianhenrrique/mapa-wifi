@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Mapa Wi-Fi</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand"><b>Mapa Wi-Fi</b><span id="projName"></span></div>
+  <div class="chips">
+    <span id="chipGps" class="chip">GPS —</span>
+    <span id="chipWifi" class="chip">Wi-Fi —</span>
+    <span id="chipPing" class="chip">ping —</span>
+  </div>
+</header>
+<div id="simBanner" hidden>Modo PC: sinal simulado. Para dados reais use o app no Android, exporte o .json e importe aqui.</div>
+<div id="warnBanner" hidden></div>
+
+<main id="mapWrap">
+  <div id="map"></div>
+  <div id="mapBtns">
+    <button id="btnCenter" title="Seguir minha posição">◎</button>
+    <button id="btnFit" title="Enquadrar tudo">⤢</button>
+    <button id="btnBase" title="Fundo do mapa">▦</button>
+  </div>
+  <div id="legend"></div>
+  <div id="recBar" hidden><span class="dot"></span><span id="recText"></span><button id="recStop">Parar</button></div>
+</main>
+
+<section id="panel">
+  <nav id="tabs">
+    <button data-tab="area" class="on">1 · Área</button>
+    <button data-tab="sinal">2 · Sinal</button>
+    <button data-tab="analise">3 · Análise</button>
+    <button data-tab="dados">Dados</button>
+    <button id="panelToggle" title="Recolher painel">▾</button>
+  </nav>
+
+  <div class="tab on" id="tab-area">
+    <p class="hint">Primeiro mapeie o espaço: percorra (a pé ou no veículo) todos os caminhos que os manobristas usam — portaria, balança, docas, vagas de carreta. Marque os pontos de referência no caminho.</p>
+    <div class="row">
+      <button id="btnRoute" class="primary big">● Gravar rota</button>
+      <button id="btnMark" class="big">📍 Marcar ponto</button>
+    </div>
+    <div id="areaStats" class="stats"></div>
+    <h4>Rotas gravadas</h4>
+    <ul id="routeList" class="list"></ul>
+    <h4>Pontos de referência</h4>
+    <ul id="markList" class="list"></ul>
+  </div>
+
+  <div class="tab" id="tab-sinal">
+    <div id="gauge">
+      <div class="gtop"><span class="dbm" id="gDbm">—</span><span class="gq" id="gQual"></span></div>
+      <div class="bar"><i id="gBar"></i></div>
+      <div class="gsub" id="gAp">aguardando leitura…</div>
+    </div>
+    <div class="row">
+      <button id="btnSignal" class="primary big">● Medir sinal</button>
+      <button id="btnScan" class="big">📡 APs aqui</button>
+    </div>
+    <div class="progress">
+      <span>Rotas já medidas</span>
+      <div class="bar"><i id="covBar"></i></div>
+      <b id="covPct">—</b>
+    </div>
+    <p class="hint">Ande pelas rotas gravadas na etapa 1. Os trechos <span class="dash">cinza tracejados</span> ainda não foram medidos.</p>
+    <ul id="scanList" class="list"></ul>
+    <h4>Medições</h4>
+    <ul id="sessionList" class="list"></ul>
+  </div>
+
+  <div class="tab" id="tab-analise">
+    <div class="seg" id="metricSeg">
+      <button data-m="avg" class="on">Média</button>
+      <button data-m="min">Pior</button>
+      <button data-m="ap">Por AP</button>
+      <button data-m="ping">Latência</button>
+    </div>
+    <label class="slider">Tamanho da grade: <b id="cellVal">5 m</b>
+      <input type="range" id="cellRange" min="2" max="20" step="1" value="5">
+    </label>
+    <div class="toggles">
+      <label><input type="checkbox" id="tgPoints"> leituras</label>
+      <label><input type="checkbox" id="tgRoams" checked> trocas/quedas</label>
+      <label><input type="checkbox" id="tgAps" checked> APs (aprox.)</label>
+      <label><input type="checkbox" id="tgZones" checked> zonas críticas</label>
+    </div>
+    <div id="summary" class="stats"></div>
+    <h4>Zonas críticas <small>(toque para ver no mapa)</small></h4>
+    <ol id="zoneList" class="list"></ol>
+    <h4>Access points <small>(toque no nome para renomear)</small></h4>
+    <ul id="apList" class="list"></ul>
+  </div>
+
+  <div class="tab" id="tab-dados">
+    <div class="row wrap">
+      <button id="btnExportJson">⬆ Exportar projeto (.json)</button>
+      <button id="btnExportCsv">⬆ Exportar leituras (.csv)</button>
+      <button id="btnImport">⬇ Importar .json</button>
+    </div>
+    <h4>Configurações</h4>
+    <div class="form">
+      <label>Nome do projeto<input id="sName"></label>
+      <label>Intervalo de leitura (ms)<input id="sInterval" type="number" min="250" step="250"></label>
+      <label>Precisão máxima aceita do GPS (m)<input id="sAcc" type="number" min="3" max="100"></label>
+      <label>Sinal BOM a partir de (dBm)<input id="sGood" type="number"></label>
+      <label>Sinal ACEITÁVEL a partir de (dBm)<input id="sFair" type="number"></label>
+      <label class="chk"><input type="checkbox" id="sPing"> Medir latência (ping)</label>
+      <label>Destino do ping (vazio = roteador/gateway)<input id="sPingTarget" placeholder="ex.: IP do servidor local"></label>
+      <label>Varredura de APs durante a medição, a cada (s) — 0 desliga<input id="sScan" type="number" min="0"></label>
+    </div>
+    <div class="row wrap">
+      <button id="btnSaveSettings" class="primary">Salvar configurações</button>
+      <button id="btnDemo" hidden>Gerar dados de exemplo</button>
+      <button id="btnReset" class="danger">Novo projeto (apaga tudo)</button>
+    </div>
+    <p class="hint" id="devInfo"></p>
+  </div>
+</section>
+
+<div id="modal" hidden>
+  <div class="box">
+    <h3 id="mTitle"></h3>
+    <p id="mText"></p>
+    <input id="mInput">
+    <div class="row end">
+      <button id="mCancel">Cancelar</button>
+      <button id="mOk" class="primary">OK</button>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+<input type="file" id="fileIn" accept=".json,application/json" hidden>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="sim.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
